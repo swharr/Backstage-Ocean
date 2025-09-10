@@ -16,20 +16,20 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@backstage/backend-common": "^0.21.0",
-    "@backstage/backend-plugin-api": "^0.6.0",
-    "@backstage/backend-tasks": "^0.5.0",
-    "@backstage/catalog-model": "^1.4.0",
-    "@backstage/config": "^1.1.0",
+    "@backstage/backend-common": "^0.25.0",
+    "@backstage/backend-plugin-api": "^1.0.0",
+    "@backstage/backend-tasks": "^0.6.0",
+    "@backstage/catalog-model": "^1.7.0",
+    "@backstage/config": "^1.2.0",
     "@backstage/errors": "^1.2.0",
-    "@backstage/integration": "^1.9.0",
-    "@backstage/plugin-catalog-node": "^1.7.0",
-    "axios": "^1.6.0",
+    "@backstage/integration": "^1.15.0",
+    "@backstage/plugin-catalog-node": "^1.13.0",
+    "axios": "^1.7.0",
     "lodash": "^4.17.21",
     "winston": "^3.11.0"
   },
   "devDependencies": {
-    "@backstage/cli": "^0.25.0",
+    "@backstage/cli": "^0.27.0",
     "@types/jest": "^29.5.0",
     "@types/lodash": "^4.14.200",
     "@types/node": "^20.0.0",
@@ -43,5 +43,16 @@
   },
   "files": [
     "dist"
-  ]
+  ],
+  "overrides": {
+    "@octokit/request": "^9.0.0",
+    "@octokit/request-error": "^6.0.0",
+    "@octokit/core": "^6.0.0",
+    "@octokit/rest": "^21.0.0",
+    "@kubernetes/client-node": "^1.0.0-rc8",
+    "cookie": "^0.7.0",
+    "jsonpath-plus": "^10.2.1",
+    "tough-cookie": "^5.0.0",
+    "esbuild": "^0.23.0"
+  }
 }
