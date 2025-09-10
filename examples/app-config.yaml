@@ -1,0 +1,14 @@
+catalog:
+  providers:
+    spotOcean:
+      - id: production
+        baseUrl: https://api.spotinst.io
+        accountId: ${SPOT_ACCOUNT_ID}
+        token: ${SPOT_API_TOKEN}
+        schedule:
+          frequency:
+            minutes: 30
+          timeout:
+            minutes: 10
+          initialDelay:
+            seconds: 15
