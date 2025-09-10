@@ -22,7 +22,7 @@ export class SpotOceanEntityProvider implements EntityProvider {
   private readonly providerId: string;
   private readonly client: SpotOceanClient;
   private readonly logger: LoggerService;
-  private readonly scheduleFn?: () => Promise<void>;
+  private scheduleFn?: () => Promise<void>;
   private connection?: EntityProviderConnection;
 
   static fromConfig(
@@ -60,16 +60,13 @@ export class SpotOceanEntityProvider implements EntityProvider {
       options.logger,
     );
 
-    if (options.scheduler && options.schedule) {
+    if (options.schedule) {
       provider.scheduleFn = async () => {
-        await options.scheduler!.scheduleTask({
+        await options.schedule!.run({
           id: `spot-ocean-provider-refresh-${providerId}`,
           fn: async () => {
             await provider.refresh();
           },
-          frequency: options.schedule!.frequency,
-          timeout: options.schedule!.timeout,
-          initialDelay: options.schedule!.initialDelay,
         });
       };
     }
@@ -133,7 +130,7 @@ export class SpotOceanEntityProvider implements EntityProvider {
 
       this.logger.info(`Applied ${entities.length} entities from Spot Ocean`);
     } catch (error) {
-      this.logger.error('Failed to refresh Spot Ocean entities', error);
+      this.logger.error('Failed to refresh Spot Ocean entities', error as Error);
       throw error;
     }
   }
@@ -166,9 +163,7 @@ export class SpotOceanEntityProvider implements EntityProvider {
       spec: {
         type: 'spot-ocean-cluster',
         owner: 'infrastructure',
-        lifecycle: 'production',
         system: 'spot-ocean',
-        providesApis: [],
         dependsOn: [],
       },
     };
@@ -207,9 +202,7 @@ export class SpotOceanEntityProvider implements EntityProvider {
       spec: {
         type: 'spot-ocean-launch-spec',
         owner: 'infrastructure',
-        lifecycle: 'production',
         system: 'spot-ocean',
-        providesApis: [],
         dependsOn: [`resource:default/${cluster.name.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`],
       },
     };
@@ -242,9 +235,7 @@ export class SpotOceanEntityProvider implements EntityProvider {
       spec: {
         type: 'spot-elastigroup',
         owner: 'infrastructure',
-        lifecycle: 'production',
         system: 'spot-ocean',
-        providesApis: [],
         dependsOn: [],
       },
     };

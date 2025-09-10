@@ -22,7 +22,7 @@ export const catalogModuleSpotOceanEntityProvider = createBackendModule({
           .getConfigArray('catalog.providers.spotOcean')
           .map(providerConfig => {
             const schedule = providerConfig.has('schedule')
-              ? {
+              ? scheduler.createScheduledTaskRunner({
                   frequency: {
                     minutes: providerConfig.getNumber('schedule.frequency.minutes'),
                   },
@@ -34,19 +34,13 @@ export const catalogModuleSpotOceanEntityProvider = createBackendModule({
                         seconds: providerConfig.getNumber('schedule.initialDelay.seconds'),
                       }
                     : undefined,
-                }
+                })
               : undefined;
 
             return SpotOceanEntityProvider.fromConfig(config, {
               discovery,
               logger,
-              schedule: schedule
-                ? {
-                    frequency: schedule.frequency,
-                    timeout: schedule.timeout,
-                    initialDelay: schedule.initialDelay,
-                  }
-                : undefined,
+              schedule,
               scheduler,
             });
           });
