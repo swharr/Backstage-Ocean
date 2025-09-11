@@ -37,7 +37,7 @@ export const catalogModuleSpotOceanEntityProvider = createBackendModule({
                 })
               : undefined;
 
-            return SpotOceanEntityProvider.fromConfig(config, {
+            return SpotOceanEntityProvider.fromConfig(providerConfig, {
               discovery,
               logger,
               schedule,

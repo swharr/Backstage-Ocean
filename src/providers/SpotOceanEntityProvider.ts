@@ -34,10 +34,10 @@ export class SpotOceanEntityProvider implements EntityProvider {
       scheduler?: SchedulerService;
     },
   ): SpotOceanEntityProvider {
-    const providerId = config.getString('catalog.providers.spotOcean.id');
-    const baseUrl = config.getString('catalog.providers.spotOcean.baseUrl');
-    const accountId = config.getString('catalog.providers.spotOcean.accountId');
-    const token = config.getString('catalog.providers.spotOcean.token');
+    const providerId = config.getString('id');
+    const baseUrl = config.getString('baseUrl');
+    const accountId = config.getString('accountId');
+    const token = config.getString('token');
 
     const winstonLogger = winston.createLogger({
       level: 'info',
