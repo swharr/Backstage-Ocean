@@ -52,22 +52,22 @@ export interface NotificationEvent {
 }
 
 export class ResourceRequestInterceptor {
-  private readonly _client: SpotOceanClient;
+  // private readonly _client: SpotOceanClient;
   private readonly optimizer: ResourceOptimizer;
-  private readonly _policyManager: OptimizationPolicyManager;
+  // private readonly _policyManager: OptimizationPolicyManager;
   private readonly logger: Logger;
   private readonly config: InterceptorConfig;
 
   constructor(
-    client: SpotOceanClient,
+    _client: SpotOceanClient,
     optimizer: ResourceOptimizer,
-    policyManager: OptimizationPolicyManager,
+    _policyManager: OptimizationPolicyManager,
     logger: Logger,
     config: InterceptorConfig
   ) {
-    this._client = client;
+    // this._client = client;
     this.optimizer = optimizer;
-    this._policyManager = policyManager;
+    // this._policyManager = policyManager;
     this.logger = logger;
     this.config = config;
   }

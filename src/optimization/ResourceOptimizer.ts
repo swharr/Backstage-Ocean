@@ -60,16 +60,16 @@ export interface OptimizationConfig {
 }
 
 export class ResourceOptimizer {
-  private readonly _client: SpotOceanClient;
+  // private readonly _client: SpotOceanClient;
   private readonly logger: Logger;
   private readonly config: OptimizationConfig;
 
   constructor(
-    client: SpotOceanClient,
+    _client: SpotOceanClient,
     logger: Logger,
     config: OptimizationConfig
   ) {
-    this._client = client;
+    // this._client = client;
     this.logger = logger;
     this.config = config;
   }

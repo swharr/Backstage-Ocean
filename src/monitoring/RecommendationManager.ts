@@ -73,7 +73,7 @@ export interface NotificationConfig {
 }
 
 export class RecommendationManager {
-  private readonly _client: SpotOceanClient;
+  // private readonly _client: SpotOceanClient;
   private readonly monitor: ClusterMonitor;
   private readonly logger: Logger;
   private readonly notifications: NotificationConfig;
@@ -82,12 +82,12 @@ export class RecommendationManager {
   private changeExecutions = new Map<string, ChangeExecution>();
 
   constructor(
-    client: SpotOceanClient,
+    _client: SpotOceanClient,
     monitor: ClusterMonitor,
     logger: Logger,
     notifications: NotificationConfig = {}
   ) {
-    this._client = client;
+    // this._client = client;
     this.monitor = monitor;
     this.logger = logger;
     this.notifications = notifications;
