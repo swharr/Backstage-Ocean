@@ -81,9 +81,15 @@ export const SpotOceanOverviewPage: React.FC = () => {
 
   // Initialize clients (in real app, these would come from context/props)
   const logger = winston.createLogger({ level: 'info', transports: [new winston.transports.Console()] });
+  
+  // TODO: In real implementation, these credentials should come from:
+  // 1. Backstage configuration service
+  // 2. Props passed from parent components 
+  // 3. React context with proper security handling
+  // NEVER use process.env directly in frontend components
   const spotClient = new SpotOceanClient({
-    token: process.env.SPOT_API_TOKEN || '',
-    accountId: process.env.SPOT_ACCOUNT_ID || '',
+    token: 'REPLACE_WITH_PROPER_CONFIG_TOKEN',
+    accountId: 'REPLACE_WITH_PROPER_CONFIG_ACCOUNT_ID',
     logger,
   });
   
