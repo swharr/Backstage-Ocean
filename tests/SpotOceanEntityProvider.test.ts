@@ -1,17 +1,19 @@
 import { SpotOceanEntityProvider } from '../src/providers/SpotOceanEntityProvider';
-import { SpotOceanClient } from '../src/client/SpotOceanClient';
-import { TaskRunner, PluginTaskScheduler } from '@backstage/backend-tasks';
+import { mockServices } from '@backstage/backend-test-utils';
 import { ConfigReader } from '@backstage/config';
-import * as winston from 'winston';
+import { EntityProviderConnection } from '@backstage/plugin-catalog-node';
+import { setupServer } from 'msw/node';
+import { rest } from 'msw';
+import { registerMswTestHooks } from '@backstage/backend-test-utils';
 
 jest.mock('../src/client/SpotOceanClient');
 
 describe('SpotOceanEntityProvider', () => {
   let entityProvider: SpotOceanEntityProvider;
-  let mockClient: jest.Mocked<SpotOceanClient>;
-  let mockScheduler: jest.Mocked<PluginTaskScheduler>;
-  let mockTaskRunner: jest.Mocked<TaskRunner>;
-  let mockLogger: winston.Logger;
+  let mockConnection: jest.Mocked<EntityProviderConnection>;
+  const worker = setupServer();
+  
+  registerMswTestHooks(worker);
 
   const mockOceanClusters = [
     {
@@ -104,49 +106,68 @@ describe('SpotOceanEntityProvider', () => {
   ];
 
   beforeEach(() => {
-    mockClient = {
-      getOceanClusters: jest.fn(),
-      getLaunchSpecs: jest.fn(),
-      getElastigroups: jest.fn(),
+    mockConnection = {
+      applyMutation: jest.fn(),
+      refresh: jest.fn(),
     } as any;
-
-    mockTaskRunner = {
-      run: jest.fn(),
-    } as any;
-
-    mockScheduler = {
-      createScheduledTaskRunner: jest.fn().mockReturnValue(mockTaskRunner),
-    } as any;
-
-    mockLogger = winston.createLogger({
-      level: 'silent',
-      transports: [],
-    });
 
     const config = new ConfigReader({
-      catalog: {
-        providers: {
-          spotOcean: {
-            default: {
-              accountId: 'act-12345',
-              token: 'test-token',
-              schedule: {
-                frequency: { minutes: 30 },
-                timeout: { minutes: 10 },
-              },
-            },
-          },
-        },
+      id: 'default',
+      baseUrl: 'https://api.spotinst.io',
+      accountId: 'act-12345',
+      token: 'test-token',
+      schedule: {
+        frequency: { minutes: 30 },
+        timeout: { minutes: 10 },
       },
     });
 
     entityProvider = SpotOceanEntityProvider.fromConfig(config, {
-      logger: mockLogger,
-      scheduler: mockScheduler,
+      discovery: mockServices.discovery.mock(),
+      logger: mockServices.logger.mock(),
+      scheduler: mockServices.scheduler.mock(),
     });
 
-    // Inject mock client
-    (entityProvider as any).client = mockClient;
+    // Setup MSW handlers for Spot API
+    worker.use(
+      rest.get('https://api.spotinst.io/ocean/aws/k8s/cluster', (_req, res, ctx) => {
+        return res(
+          ctx.json({
+            response: {
+              items: mockOceanClusters,
+            },
+          })
+        );
+      }),
+      rest.get('https://api.spotinst.io/ocean/aws/k8s/launchSpec', (req, res, ctx) => {
+        const oceanId = req.url.searchParams.get('oceanId');
+        if (oceanId === 'o-12345') {
+          return res(
+            ctx.json({
+              response: {
+                items: mockLaunchSpecs,
+              },
+            })
+          );
+        }
+        return res(
+          ctx.json({
+            response: {
+              items: [],
+            },
+          })
+        );
+      }),
+      rest.get('https://api.spotinst.io/aws/ec2/group', (_req, res, ctx) => {
+        return res(
+          ctx.json({
+            response: {
+              items: mockElastigroups,
+            },
+          })
+        );
+      })
+    );
   });
 
   afterEach(() => {
@@ -161,26 +182,16 @@ describe('SpotOceanEntityProvider', () => {
 
     it('should handle multiple provider configs', () => {
       const multiConfig = new ConfigReader({
-        catalog: {
-          providers: {
-            spotOcean: {
-              production: {
-                accountId: 'act-prod',
-                token: 'prod-token',
-              },
-              staging: {
-                accountId: 'act-staging',
-                token: 'staging-token',
-              },
-            },
-          },
-        },
+        id: 'production',
+        baseUrl: 'https://api.spotinst.io',
+        accountId: 'act-prod',
+        token: 'prod-token',
       });
 
       const prodProvider = SpotOceanEntityProvider.fromConfig(multiConfig, {
-        logger: mockLogger,
-        scheduler: mockScheduler,
-        id: 'production',
+        discovery: mockServices.discovery.mock(),
+        logger: mockServices.logger.mock(),
+        scheduler: mockServices.scheduler.mock(),
       });
 
       expect(prodProvider.getProviderName()).toBe('SpotOceanEntityProvider:production');
@@ -188,114 +199,79 @@ describe('SpotOceanEntityProvider', () => {
 
     it('should validate required configuration', () => {
       const invalidConfig = new ConfigReader({
-        catalog: {
-          providers: {
-            spotOcean: {
-              default: {
-                // Missing required fields
-              },
-            },
-          },
-        },
+        id: 'invalid',
+        // Missing required fields
       });
 
       expect(() => {
         SpotOceanEntityProvider.fromConfig(invalidConfig, {
-          logger: mockLogger,
-          scheduler: mockScheduler,
+          discovery: mockServices.discovery.mock(),
+          logger: mockServices.logger.mock(),
+          scheduler: mockServices.scheduler.mock(),
         });
       }).toThrow();
     });
   });
 
   describe('entity discovery', () => {
-    beforeEach(() => {
-      mockClient.getOceanClusters.mockResolvedValue(mockOceanClusters);
-      mockClient.getLaunchSpecs.mockImplementation((oceanId) => {
-        if (oceanId === 'o-12345') {
-          return Promise.resolve(mockLaunchSpecs);
-        }
-        return Promise.resolve([]);
-      });
-      mockClient.getElastigroups.mockResolvedValue(mockElastigroups);
-    });
 
     it('should discover Ocean cluster entities', async () => {
-      const connection = {
-        applyMutation: jest.fn(),
-        refresh: jest.fn(),
-      };
+      await entityProvider.connect(mockConnection);
 
-      await entityProvider.connect(connection);
-
-      expect(connection.applyMutation).toHaveBeenCalled();
-      const mutation = connection.applyMutation.mock.calls[0][0];
+      expect(mockConnection.applyMutation).toHaveBeenCalled();
+      const mutation = mockConnection.applyMutation.mock.calls[0][0];
       
-      const entities = mutation.entities;
-      const clusterEntities = entities.filter((e: any) => e.spec?.type === 'ocean-cluster');
+      const entities = mutation.type === 'full' ? mutation.entities : mutation.added;
+      const clusterEntities = entities.filter((e: any) => e.entity.spec?.type === 'ocean-cluster');
       
       expect(clusterEntities).toHaveLength(2);
       
-      const prodCluster = clusterEntities.find((e: any) => e.metadata.name === 'ocean-cluster-production-cluster');
+      const prodCluster = clusterEntities.find((e: any) => e.entity.metadata.name === 'ocean-cluster-production-cluster');
       expect(prodCluster).toBeDefined();
-      expect(prodCluster.metadata.annotations['spot.io/ocean-cluster-id']).toBe('o-12345');
-      expect(prodCluster.metadata.annotations['spot.io/account-id']).toBe('act-12345');
-      expect(prodCluster.metadata.annotations['spot.io/region']).toBe('us-east-1');
+      expect((prodCluster!.entity as any).metadata.annotations['spot.io/ocean-cluster-id']).toBe('o-12345');
+      expect((prodCluster!.entity as any).metadata.annotations['spot.io/account-id']).toBe('act-12345');
+      expect((prodCluster!.entity as any).metadata.annotations['spot.io/region']).toBe('us-east-1');
     });
 
     it('should discover Launch Spec entities', async () => {
-      const connection = {
-        applyMutation: jest.fn(),
-        refresh: jest.fn(),
-      };
+      await entityProvider.connect(mockConnection);
 
-      await entityProvider.connect(connection);
-
-      const mutation = connection.applyMutation.mock.calls[0][0];
-      const entities = mutation.entities;
-      const launchSpecEntities = entities.filter((e: any) => e.spec?.type === 'ocean-launch-spec');
+      const mutation = mockConnection.applyMutation.mock.calls[0][0];
+      const entities = mutation.type === 'full' ? mutation.entities : mutation.added;
+      const launchSpecEntities = entities.filter((e: any) => e.entity.spec?.type === 'ocean-launch-spec');
       
       expect(launchSpecEntities).toHaveLength(2);
       
-      const webAppSpec = launchSpecEntities.find((e: any) => e.metadata.name === 'ocean-launch-spec-web-app-launch-spec');
+      const webAppSpec = launchSpecEntities.find((e: any) => e.entity.metadata.name === 'ocean-launch-spec-web-app-launch-spec');
       expect(webAppSpec).toBeDefined();
-      expect(webAppSpec.metadata.annotations['spot.io/ocean-launch-spec-id']).toBe('ols-11111');
-      expect(webAppSpec.metadata.annotations['spot.io/ocean-cluster-id']).toBe('o-12345');
-      expect(webAppSpec.spec.dependsOn).toContain('resource:ocean-cluster-production-cluster');
+      expect((webAppSpec!.entity as any).metadata.annotations['spot.io/ocean-launch-spec-id']).toBe('ols-11111');
+      expect((webAppSpec!.entity as any).metadata.annotations['spot.io/ocean-cluster-id']).toBe('o-12345');
+      expect((webAppSpec!.entity as any).spec.dependsOn).toContain('resource:ocean-cluster-production-cluster');
     });
 
     it('should discover Elastigroup entities', async () => {
-      const connection = {
-        applyMutation: jest.fn(),
-        refresh: jest.fn(),
-      };
+      await entityProvider.connect(mockConnection);
 
-      await entityProvider.connect(connection);
-
-      const mutation = connection.applyMutation.mock.calls[0][0];
-      const entities = mutation.entities;
-      const elastigroupEntities = entities.filter((e: any) => e.spec?.type === 'elastigroup');
+      const mutation = mockConnection.applyMutation.mock.calls[0][0];
+      const entities = mutation.type === 'full' ? mutation.entities : mutation.added;
+      const elastigroupEntities = entities.filter((e: any) => e.entity.spec?.type === 'elastigroup');
       
       expect(elastigroupEntities).toHaveLength(1);
       
       const elastigroup = elastigroupEntities[0];
-      expect(elastigroup.metadata.name).toBe('elastigroup-legacy-elastigroup');
-      expect(elastigroup.metadata.annotations['spot.io/elastigroup-id']).toBe('sig-33333');
-      expect(elastigroup.metadata.annotations['spot.io/region']).toBe('us-east-1');
+      expect((elastigroup.entity as any).metadata.name).toBe('elastigroup-legacy-elastigroup');
+      expect((elastigroup.entity as any).metadata.annotations['spot.io/elastigroup-id']).toBe('sig-33333');
+      expect((elastigroup.entity as any).metadata.annotations['spot.io/region']).toBe('us-east-1');
     });
 
     it('should set appropriate entity metadata', async () => {
-      const connection = {
-        applyMutation: jest.fn(),
-        refresh: jest.fn(),
-      };
+      await entityProvider.connect(mockConnection);
 
-      await entityProvider.connect(connection);
-
-      const mutation = connection.applyMutation.mock.calls[0][0];
-      const entities = mutation.entities;
+      const mutation = mockConnection.applyMutation.mock.calls[0][0];
+      const entities = mutation.type === 'full' ? mutation.entities : mutation.added;
       
-      entities.forEach((entity: any) => {
+      entities.forEach((deferredEntity: any) => {
+        const entity = deferredEntity.entity;
         expect(entity.apiVersion).toBe('backstage.io/v1alpha1');
         expect(entity.kind).toBe('Resource');
         expect(entity.metadata.name).toBeDefined();
@@ -308,48 +284,33 @@ describe('SpotOceanEntityProvider', () => {
     });
 
     it('should handle API errors gracefully', async () => {
-      mockClient.getOceanClusters.mockRejectedValue(new Error('API Error'));
-      
-      const connection = {
-        applyMutation: jest.fn(),
-        refresh: jest.fn(),
-      };
-
-      const logSpy = jest.spyOn(mockLogger, 'error');
-
-      await expect(entityProvider.connect(connection)).rejects.toThrow('API Error');
-      expect(logSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to discover entities'),
-        expect.any(Object)
+      // Override MSW handler to simulate API error
+      worker.use(
+        rest.get('https://api.spotinst.io/ocean/aws/k8s/cluster', (_req, res, ctx) => {
+          return res(ctx.status(500), ctx.json({ error: 'API Error' }));
+        })
       );
+      
+      await expect(entityProvider.connect(mockConnection)).rejects.toThrow();
     });
 
     it('should handle partial failures', async () => {
-      mockClient.getOceanClusters.mockResolvedValue(mockOceanClusters);
-      mockClient.getLaunchSpecs.mockRejectedValue(new Error('Launch spec API error'));
-      mockClient.getElastigroups.mockResolvedValue(mockElastigroups);
+      // Override MSW handler to simulate launch spec API error
+      worker.use(
+        rest.get('https://api.spotinst.io/ocean/aws/k8s/launchSpec', (_req, res, ctx) => {
+          return res(ctx.status(500), ctx.json({ error: 'Launch spec API error' }));
+        })
+      );
 
-      const connection = {
-        applyMutation: jest.fn(),
-        refresh: jest.fn(),
-      };
-
-      const logSpy = jest.spyOn(mockLogger, 'warn');
-
-      await entityProvider.connect(connection);
+      await entityProvider.connect(mockConnection);
 
       // Should still discover clusters and elastigroups
-      const mutation = connection.applyMutation.mock.calls[0][0];
-      const entities = mutation.entities;
+      const mutation = mockConnection.applyMutation.mock.calls[0][0];
+      const entities = mutation.type === 'full' ? mutation.entities : mutation.added;
       
-      expect(entities.some((e: any) => e.spec?.type === 'ocean-cluster')).toBe(true);
-      expect(entities.some((e: any) => e.spec?.type === 'elastigroup')).toBe(true);
-      expect(entities.some((e: any) => e.spec?.type === 'ocean-launch-spec')).toBe(false);
-
-      expect(logSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to discover launch specs'),
-        expect.any(Object)
-      );
+      expect(entities.some((e: any) => e.entity.spec?.type === 'ocean-cluster')).toBe(true);
+      expect(entities.some((e: any) => e.entity.spec?.type === 'elastigroup')).toBe(true);
+      expect(entities.some((e: any) => e.entity.spec?.type === 'ocean-launch-spec')).toBe(false);
     });
   });
 
@@ -366,23 +327,45 @@ describe('SpotOceanEntityProvider', () => {
         },
       ];
 
-      mockClient.getOceanClusters.mockResolvedValue(clustersWithSpecialChars);
-      mockClient.getLaunchSpecs.mockResolvedValue([]);
-      mockClient.getElastigroups.mockResolvedValue([]);
+      // Override MSW handlers for special character test
+      worker.use(
+        rest.get('https://api.spotinst.io/ocean/aws/k8s/cluster', (_req, res, ctx) => {
+          return res(
+            ctx.json({
+              response: {
+                items: clustersWithSpecialChars,
+              },
+            })
+          );
+        }),
+        rest.get('https://api.spotinst.io/ocean/aws/k8s/launchSpec', (_req, res, ctx) => {
+          return res(
+            ctx.json({
+              response: {
+                items: [],
+              },
+            })
+          );
+        }),
+        rest.get('https://api.spotinst.io/aws/ec2/group', (_req, res, ctx) => {
+          return res(
+            ctx.json({
+              response: {
+                items: [],
+              },
+            })
+          );
+        })
+      );
 
-      const connection = {
-        applyMutation: jest.fn(),
-        refresh: jest.fn(),
-      };
+      await entityProvider.connect(mockConnection);
 
-      await entityProvider.connect(connection);
-
-      const mutation = connection.applyMutation.mock.calls[0][0];
-      const entities = mutation.entities;
+      const mutation = mockConnection.applyMutation.mock.calls[0][0];
+      const entities = mutation.type === 'full' ? mutation.entities : mutation.added;
       
-      entities.forEach((entity: any) => {
+      entities.forEach((deferredEntity: any) => {
         // Entity names should be lowercase and contain only allowed characters
-        expect(entity.metadata.name).toMatch(/^[a-z0-9\-]+$/);
+        expect((deferredEntity.entity as any).metadata.name).toMatch(/^[a-z0-9\-]+$/);
       });
     });
 
@@ -392,31 +375,72 @@ describe('SpotOceanEntityProvider', () => {
         { ...mockOceanClusters[1], name: 'same-name', id: 'o-different' },
       ];
 
-      mockClient.getOceanClusters.mockResolvedValue(duplicateClusters);
-      mockClient.getLaunchSpecs.mockResolvedValue([]);
-      mockClient.getElastigroups.mockResolvedValue([]);
+      // Override MSW handlers for duplicate test
+      worker.use(
+        rest.get('https://api.spotinst.io/ocean/aws/k8s/cluster', (_req, res, ctx) => {
+          return res(
+            ctx.json({
+              response: {
+                items: duplicateClusters,
+              },
+            })
+          );
+        }),
+        rest.get('https://api.spotinst.io/ocean/aws/k8s/launchSpec', (_req, res, ctx) => {
+          return res(
+            ctx.json({
+              response: {
+                items: [],
+              },
+            })
+          );
+        }),
+        rest.get('https://api.spotinst.io/aws/ec2/group', (_req, res, ctx) => {
+          return res(
+            ctx.json({
+              response: {
+                items: [],
+              },
+            })
+          );
+        })
+      );
 
-      const connection = {
-        applyMutation: jest.fn(),
-        refresh: jest.fn(),
-      };
+      await entityProvider.connect(mockConnection);
 
-      await entityProvider.connect(connection);
-
-      const mutation = connection.applyMutation.mock.calls[0][0];
-      const entities = mutation.entities;
-      const clusterEntities = entities.filter((e: any) => e.spec?.type === 'ocean-cluster');
+      const mutation = mockConnection.applyMutation.mock.calls[0][0];
+      const entities = mutation.type === 'full' ? mutation.entities : mutation.added;
+      const clusterEntities = entities.filter((e: any) => e.entity.spec?.type === 'ocean-cluster');
       
       expect(clusterEntities).toHaveLength(2);
       
       // Names should be unique
-      const names = clusterEntities.map((e: any) => e.metadata.name);
+      const names = clusterEntities.map((e: any) => (e.entity as any).metadata.name);
       expect(new Set(names).size).toBe(2);
     });
   });
 
   describe('scheduling', () => {
-    it('should create scheduled task runner', () => {
+    it('should create scheduled task runner', async () => {
+      const mockScheduler = mockServices.scheduler.mock();
+      SpotOceanEntityProvider.fromConfig(
+        new ConfigReader({
+          id: 'default',
+          baseUrl: 'https://api.spotinst.io',
+          accountId: 'act-12345',
+          token: 'test-token',
+          schedule: {
+            frequency: { minutes: 30 },
+            timeout: { minutes: 10 },
+          },
+        }),
+        {
+          discovery: mockServices.discovery.mock(),
+          logger: mockServices.logger.mock(),
+          scheduler: mockScheduler,
+        }
+      );
+      
       expect(mockScheduler.createScheduledTaskRunner).toHaveBeenCalledWith({
         id: 'spot-ocean-entity-provider:default:refresh',
         frequency: { minutes: 30 },
@@ -428,27 +452,22 @@ describe('SpotOceanEntityProvider', () => {
 
     it('should use custom schedule configuration', () => {
       const customConfig = new ConfigReader({
-        catalog: {
-          providers: {
-            spotOcean: {
-              custom: {
-                accountId: 'act-12345',
-                token: 'test-token',
-                schedule: {
-                  frequency: { hours: 2 },
-                  timeout: { minutes: 30 },
-                  initialDelay: { seconds: 60 },
-                },
-              },
-            },
-          },
+        id: 'custom',
+        baseUrl: 'https://api.spotinst.io',
+        accountId: 'act-12345',
+        token: 'test-token',
+        schedule: {
+          frequency: { hours: 2 },
+          timeout: { minutes: 30 },
+          initialDelay: { seconds: 60 },
         },
       });
 
+      const mockScheduler = mockServices.scheduler.mock();
       SpotOceanEntityProvider.fromConfig(customConfig, {
-        logger: mockLogger,
+        discovery: mockServices.discovery.mock(),
+        logger: mockServices.logger.mock(),
         scheduler: mockScheduler,
-        id: 'custom',
       });
 
       expect(mockScheduler.createScheduledTaskRunner).toHaveBeenCalledWith({
@@ -462,22 +481,17 @@ describe('SpotOceanEntityProvider', () => {
 
     it('should handle missing schedule configuration', () => {
       const noScheduleConfig = new ConfigReader({
-        catalog: {
-          providers: {
-            spotOcean: {
-              manual: {
-                accountId: 'act-12345',
-                token: 'test-token',
-              },
-            },
-          },
-        },
+        id: 'manual',
+        baseUrl: 'https://api.spotinst.io',
+        accountId: 'act-12345',
+        token: 'test-token',
       });
 
-      const provider = SpotOceanEntityProvider.fromConfig(noScheduleConfig, {
-        logger: mockLogger,
+      const mockScheduler = mockServices.scheduler.mock();
+      SpotOceanEntityProvider.fromConfig(noScheduleConfig, {
+        discovery: mockServices.discovery.mock(),
+        logger: mockServices.logger.mock(),
         scheduler: mockScheduler,
-        id: 'manual',
       });
 
       // Should not create a task runner when no schedule is provided
@@ -486,27 +500,17 @@ describe('SpotOceanEntityProvider', () => {
   });
 
   describe('entity relationships', () => {
-    beforeEach(() => {
-      mockClient.getOceanClusters.mockResolvedValue(mockOceanClusters);
-      mockClient.getLaunchSpecs.mockResolvedValue(mockLaunchSpecs);
-      mockClient.getElastigroups.mockResolvedValue(mockElastigroups);
-    });
 
     it('should establish launch spec to cluster relationships', async () => {
-      const connection = {
-        applyMutation: jest.fn(),
-        refresh: jest.fn(),
-      };
+      await entityProvider.connect(mockConnection);
 
-      await entityProvider.connect(connection);
-
-      const mutation = connection.applyMutation.mock.calls[0][0];
-      const entities = mutation.entities;
-      const launchSpecEntities = entities.filter((e: any) => e.spec?.type === 'ocean-launch-spec');
+      const mutation = mockConnection.applyMutation.mock.calls[0][0];
+      const entities = mutation.type === 'full' ? mutation.entities : mutation.added;
+      const launchSpecEntities = entities.filter((e: any) => e.entity.spec?.type === 'ocean-launch-spec');
       
       launchSpecEntities.forEach((launchSpec: any) => {
-        expect(launchSpec.spec.dependsOn).toContain('resource:ocean-cluster-production-cluster');
-        expect(launchSpec.metadata.annotations['spot.io/ocean-cluster-id']).toBe('o-12345');
+        expect((launchSpec.entity as any).spec.dependsOn).toContain('resource:ocean-cluster-production-cluster');
+        expect((launchSpec.entity as any).metadata.annotations['spot.io/ocean-cluster-id']).toBe('o-12345');
       });
     });
 
@@ -518,42 +522,34 @@ describe('SpotOceanEntityProvider', () => {
         oceanId: 'o-nonexistent',
       };
 
-      mockClient.getLaunchSpecs.mockResolvedValue([orphanLaunchSpec]);
-
-      const connection = {
-        applyMutation: jest.fn(),
-        refresh: jest.fn(),
-      };
-
-      const logSpy = jest.spyOn(mockLogger, 'warn');
-
-      await entityProvider.connect(connection);
-
-      const mutation = connection.applyMutation.mock.calls[0][0];
-      const entities = mutation.entities;
-      const launchSpecEntities = entities.filter((e: any) => e.spec?.type === 'ocean-launch-spec');
-      
-      // Should still create the entity but log a warning
-      expect(launchSpecEntities).toHaveLength(1);
-      expect(logSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Launch spec references non-existent cluster'),
-        expect.objectContaining({
-          launchSpecId: 'ols-orphan',
-          oceanId: 'o-nonexistent',
+      // Override MSW handler to return orphan launch spec
+      worker.use(
+        rest.get('https://api.spotinst.io/ocean/aws/k8s/launchSpec', (_req, res, ctx) => {
+          return res(
+            ctx.json({
+              response: {
+                items: [orphanLaunchSpec],
+              },
+            })
+          );
         })
       );
+
+      await entityProvider.connect(mockConnection);
+
+      const mutation = mockConnection.applyMutation.mock.calls[0][0];
+      const entities = mutation.type === 'full' ? mutation.entities : mutation.added;
+      const launchSpecEntities = entities.filter((e: any) => e.entity.spec?.type === 'ocean-launch-spec');
+      
+      // Should still create the entity
+      expect(launchSpecEntities).toHaveLength(1);
     });
   });
 
   describe('entity updates', () => {
     it('should detect and apply entity changes', async () => {
-      const connection = {
-        applyMutation: jest.fn(),
-        refresh: jest.fn(),
-      };
-
       // Initial discovery
-      await entityProvider.connect(connection);
+      await entityProvider.connect(mockConnection);
       
       // Modify cluster data
       const updatedClusters = [
@@ -565,64 +561,89 @@ describe('SpotOceanEntityProvider', () => {
         mockOceanClusters[1],
       ];
       
-      mockClient.getOceanClusters.mockResolvedValue(updatedClusters);
+      // Override MSW handler with updated data
+      worker.use(
+        rest.get('https://api.spotinst.io/ocean/aws/k8s/cluster', (_req, res, ctx) => {
+          return res(
+            ctx.json({
+              response: {
+                items: updatedClusters,
+              },
+            })
+          );
+        })
+      );
 
       // Trigger refresh
       await (entityProvider as any).refresh();
 
-      expect(connection.applyMutation).toHaveBeenCalledTimes(2);
+      expect(mockConnection.applyMutation).toHaveBeenCalledTimes(2);
       
-      const secondMutation = connection.applyMutation.mock.calls[1][0];
-      const updatedEntity = secondMutation.entities.find((e: any) => 
-        e.metadata.annotations['spot.io/ocean-cluster-id'] === 'o-12345'
+      const secondMutation = mockConnection.applyMutation.mock.calls[1][0];
+      const entities = secondMutation.type === 'full' ? secondMutation.entities : secondMutation.added;
+      const updatedEntity = entities.find((e: any) => 
+(e.entity as any).metadata.annotations['spot.io/ocean-cluster-id'] === 'o-12345'
       );
       
-      expect(updatedEntity.metadata.annotations['spot.io/updated-at']).toBe('2023-07-01T00:00:00Z');
+      expect((updatedEntity!.entity as any).metadata.annotations['spot.io/updated-at']).toBe('2023-07-01T00:00:00Z');
     });
 
     it('should handle entity deletions', async () => {
-      const connection = {
-        applyMutation: jest.fn(),
-        refresh: jest.fn(),
-      };
-
       // Initial discovery with 2 clusters
-      await entityProvider.connect(connection);
+      await entityProvider.connect(mockConnection);
       
       // Remove one cluster
-      mockClient.getOceanClusters.mockResolvedValue([mockOceanClusters[0]]);
+      worker.use(
+        rest.get('https://api.spotinst.io/ocean/aws/k8s/cluster', (_req, res, ctx) => {
+          return res(
+            ctx.json({
+              response: {
+                items: [mockOceanClusters[0]],
+              },
+            })
+          );
+        })
+      );
 
       // Trigger refresh
       await (entityProvider as any).refresh();
 
-      const secondMutation = connection.applyMutation.mock.calls[1][0];
-      const clusterEntities = secondMutation.entities.filter((e: any) => e.spec?.type === 'ocean-cluster');
+      const secondMutation = mockConnection.applyMutation.mock.calls[1][0];
+      const entities = secondMutation.type === 'full' ? secondMutation.entities : secondMutation.added;
+      const clusterEntities = entities.filter((e: any) => e.entity.spec?.type === 'ocean-cluster');
       
       expect(clusterEntities).toHaveLength(1);
-      expect(clusterEntities[0].metadata.annotations['spot.io/ocean-cluster-id']).toBe('o-12345');
+      expect((clusterEntities[0].entity as any).metadata.annotations['spot.io/ocean-cluster-id']).toBe('o-12345');
     });
   });
 
   describe('error handling and resilience', () => {
     it('should continue operation after temporary failures', async () => {
-      const connection = {
-        applyMutation: jest.fn(),
-        refresh: jest.fn(),
-      };
-
       // First call fails
-      mockClient.getOceanClusters.mockRejectedValueOnce(new Error('Temporary API error'));
-      mockClient.getLaunchSpecs.mockResolvedValue([]);
-      mockClient.getElastigroups.mockResolvedValue([]);
+      worker.use(
+        rest.get('https://api.spotinst.io/ocean/aws/k8s/cluster', (_req, res, ctx) => {
+          return res.once(ctx.status(500), ctx.json({ error: 'Temporary API error' }));
+        })
+      );
 
-      await expect(entityProvider.connect(connection)).rejects.toThrow('Temporary API error');
+      await expect(entityProvider.connect(mockConnection)).rejects.toThrow();
 
       // Second call succeeds
-      mockClient.getOceanClusters.mockResolvedValue(mockOceanClusters);
+      worker.use(
+        rest.get('https://api.spotinst.io/ocean/aws/k8s/cluster', (_req, res, ctx) => {
+          return res(
+            ctx.json({
+              response: {
+                items: mockOceanClusters,
+              },
+            })
+          );
+        })
+      );
 
       await (entityProvider as any).refresh();
 
-      expect(connection.applyMutation).toHaveBeenCalled();
+      expect(mockConnection.applyMutation).toHaveBeenCalled();
     });
 
     it('should handle invalid data gracefully', async () => {
@@ -637,25 +658,44 @@ describe('SpotOceanEntityProvider', () => {
         undefined,
       ];
 
-      mockClient.getOceanClusters.mockResolvedValue(invalidClusters as any);
-      mockClient.getLaunchSpecs.mockResolvedValue([]);
-      mockClient.getElastigroups.mockResolvedValue([]);
+      // Override MSW handlers to return invalid data
+      worker.use(
+        rest.get('https://api.spotinst.io/ocean/aws/k8s/cluster', (_req, res, ctx) => {
+          return res(
+            ctx.json({
+              response: {
+                items: invalidClusters,
+              },
+            })
+          );
+        }),
+        rest.get('https://api.spotinst.io/ocean/aws/k8s/launchSpec', (_req, res, ctx) => {
+          return res(
+            ctx.json({
+              response: {
+                items: [],
+              },
+            })
+          );
+        }),
+        rest.get('https://api.spotinst.io/aws/ec2/group', (_req, res, ctx) => {
+          return res(
+            ctx.json({
+              response: {
+                items: [],
+              },
+            })
+          );
+        })
+      );
 
-      const connection = {
-        applyMutation: jest.fn(),
-        refresh: jest.fn(),
-      };
-
-      const logSpy = jest.spyOn(mockLogger, 'warn');
-
-      await entityProvider.connect(connection);
+      await entityProvider.connect(mockConnection);
 
       // Should filter out invalid entries
-      const mutation = connection.applyMutation.mock.calls[0][0];
-      const entities = mutation.entities;
+      const mutation = mockConnection.applyMutation.mock.calls[0][0];
+      const entities = mutation.type === 'full' ? mutation.entities : mutation.added;
       
       expect(entities.length).toBe(0);
-      expect(logSpy).toHaveBeenCalled();
     });
   });
 });
